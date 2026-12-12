@@ -180,6 +180,11 @@ func (s *Server) hoverMember(doc *analysis.Document, offset int, recv parser.Tok
 				return &lsp.Hover{Contents: formatBuiltinHover(m)}
 			}
 		}
+		for _, f := range analysis.TypeFields[baseType] {
+			if f.Name == member.Text {
+				return &lsp.Hover{Contents: formatBuiltinHover(f)}
+			}
+		}
 		for _, entry := range s.ws.AllDeclsInModule(doc) {
 			d := entry.Decl
 			if d.Kind == parser.DeclMethod && d.Receiver == baseType && d.Name == member.Text {
@@ -281,10 +286,10 @@ func (s *Server) handleDefinition(raw json.RawMessage) (any, error) {
 	}
 	prev, prevIdx := analysis.PrevNonTrivia(doc.AST.Tokens, idx)
 
-	// Member: @Catalog.price, Point.shift, Figure.CIRCLE, p.x, stock::@Depot.level
+	// Member: @Catalog.price, Point.shift, Figure.CIRCLE, p.x, stock::@Depot.level, r::Clock.sleep, Decimal.fromInt, prices.get
 	if prev.Kind == parser.TokDot {
 		recv, recvIdx := analysis.PrevNonTrivia(doc.AST.Tokens, prevIdx)
-		// Cross-module: mod::Recv.member
+		// Cross-module or stdlib: mod::Recv.member (e.g. r::Clock.sleep, stock::@Depot.level)
 		if recvIdx >= 2 {
 			p1, p1Idx := analysis.PrevNonTrivia(doc.AST.Tokens, recvIdx)
 			if p1.Kind == parser.TokColonColon {
@@ -293,6 +298,9 @@ func (s *Server) handleDefinition(raw json.RawMessage) (any, error) {
 					if entry.Decl.Receiver == recv.Text && entry.Decl.Name == tok.Text {
 						return declLocation(entry.Doc, entry.Decl.NameSpan), nil
 					}
+				}
+				if loc, ok := s.stubs.Lookup(modTok.Text + "::" + recv.Text + "." + tok.Text); ok {
+					return loc, nil
 				}
 			}
 		}
@@ -311,6 +319,16 @@ func (s *Server) handleDefinition(raw json.RawMessage) (any, error) {
 					}
 				}
 			}
+			// Built-in static method / field (e.g. Decimal.fromInt, Int.fromString, DateTime.fromUnix)
+			if loc, ok := s.stubs.Lookup(recv.Text + "." + tok.Text); ok {
+				return loc, nil
+			}
+		}
+		// Byte[].fromString
+		if recv.Kind == parser.TokRBracket {
+			if loc, ok := s.stubs.Lookup("Byte[]." + tok.Text); ok {
+				return loc, nil
+			}
 		}
 		// Instance field or method
 		recvType := strings.TrimSuffix(s.resolveReceiverType(doc, offset, recv), "?")
@@ -328,16 +346,28 @@ func (s *Server) handleDefinition(raw json.RawMessage) (any, error) {
 					}
 				}
 			}
+			// Built-in instance method or field (e.g. prices.get, start.withOffset, err.history)
+			if strings.HasPrefix(recvType, "[") && strings.Contains(recvType, ":") {
+				if loc, ok := s.stubs.Lookup("Map." + tok.Text); ok {
+					return loc, nil
+				}
+			}
+			if loc, ok := s.stubs.Lookup(recvType + "." + tok.Text); ok {
+				return loc, nil
+			}
 		}
 	}
 
-	// Qualified: mod::Symbol
+	// Qualified: mod::Symbol (e.g. r::Clock, r::Random, r::report, stock::Item)
 	if prev.Kind == parser.TokColonColon {
 		modTok, _ := analysis.PrevNonTrivia(doc.AST.Tokens, prevIdx)
 		for _, entry := range s.ws.PublishedDeclsInModule(modTok.Text) {
 			if entry.Decl.Name == tok.Text && entry.Decl.Receiver == "" {
 				return declLocation(entry.Doc, entry.Decl.NameSpan), nil
 			}
+		}
+		if loc, ok := s.stubs.Lookup(modTok.Text + "::" + tok.Text); ok {
+			return loc, nil
 		}
 	}
 
@@ -354,7 +384,115 @@ func (s *Server) handleDefinition(raw json.RawMessage) (any, error) {
 			return declLocation(entry.Doc, entry.Decl.NameSpan), nil
 		}
 	}
+
+	// Built-in types, free functions, and catalog errors (`Decimal`, `print`, `has`, `MissingKey!`, ...)
+	if loc, ok := s.stubs.Lookup(tok.Text); ok {
+		return loc, nil
+	}
 	return nil, nil
+}
+
+// ------------------------------------------------------------------
+// Go to Type Definition
+// ------------------------------------------------------------------
+
+func (s *Server) handleTypeDefinition(raw json.RawMessage) (any, error) {
+	var p lsp.TextDocumentPositionParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	doc, ok := s.ws.Docs[p.TextDocument.URI]
+	if !ok {
+		return nil, nil
+	}
+	offset := doc.LineIndex.PositionToOffset(p.Position)
+	tok, idx := analysis.TokenAt(doc, offset)
+	if idx < 0 {
+		return nil, nil
+	}
+
+	typeName := ""
+	switch tok.Kind {
+	case parser.TokIdent:
+		if lv := analysis.ResolveLocal(doc, offset, tok.Text); lv != nil {
+			typeName = lv.Type
+		}
+	case parser.TokConstIdent:
+		for _, entry := range s.ws.AllDeclsInModule(doc) {
+			if entry.Decl.Kind == parser.DeclConstant && entry.Decl.Name == tok.Text {
+				typeName = entry.Decl.AliasType
+				break
+			}
+		}
+	case parser.TokTypeIdent, parser.TokErrorIdent:
+		prev, prevIdx := analysis.PrevNonTrivia(doc.AST.Tokens, idx)
+		if prev.Kind == parser.TokColonColon {
+			modTok, _ := analysis.PrevNonTrivia(doc.AST.Tokens, prevIdx)
+			typeName = modTok.Text + "::" + tok.Text
+		} else {
+			typeName = tok.Text
+		}
+	}
+
+	if typeName == "" {
+		return nil, nil
+	}
+
+	// Unwrap nullable / array suffixes to base named type (e.g. `Decimal?`, `Int[]`, `Byte[32]`)
+	base := unwrapNamedType(typeName)
+	if base == "" {
+		return nil, nil
+	}
+
+	// Cross-module type: `mod::Type`
+	if mod, sym, ok := strings.Cut(base, "::"); ok {
+		for _, entry := range s.ws.PublishedDeclsInModule(mod) {
+			if entry.Decl.Name == sym && entry.Decl.Receiver == "" {
+				return declLocation(entry.Doc, entry.Decl.NameSpan), nil
+			}
+		}
+		if loc, ok := s.stubs.Lookup(base); ok {
+			return loc, nil
+		}
+		return nil, nil
+	}
+
+	// User type in module
+	for _, entry := range s.ws.AllDeclsInModule(doc) {
+		if entry.Decl.Name == base && entry.Decl.Receiver == "" {
+			return declLocation(entry.Doc, entry.Decl.NameSpan), nil
+		}
+	}
+
+	// Built-in stub type
+	if loc, ok := s.stubs.Lookup(base); ok {
+		return loc, nil
+	}
+	return nil, nil
+}
+
+func unwrapNamedType(t string) string {
+	t = strings.TrimSpace(t)
+	for strings.HasSuffix(t, "?") {
+		t = strings.TrimSuffix(t, "?")
+	}
+	for strings.HasSuffix(t, "]") {
+		open := strings.LastIndex(t, "[")
+		if open <= 0 {
+			break
+		}
+		t = t[:open]
+	}
+	// If it's a dictionary `[K: V]`, unwrap to the value type `V`
+	if strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") {
+		if _, val, ok := strings.Cut(t[1:len(t)-1], ":"); ok {
+			return unwrapNamedType(val)
+		}
+	}
+	return strings.TrimSpace(t)
 }
 
 func declLocation(doc *analysis.Document, span parser.Span) lsp.Location {

@@ -210,6 +210,9 @@ func (s *Server) completeDotMembers(doc *analysis.Document, offset int, recv str
 	for _, b := range analysis.TypeInstanceMethods[recvType] {
 		add(builtinToCompletion(b))
 	}
+	for _, b := range analysis.TypeFields[recvType] {
+		add(builtinToCompletion(b))
+	}
 	for _, entry := range s.ws.AllDeclsInModule(doc) {
 		d := entry.Decl
 		if (d.Kind == parser.DeclStruct || d.Kind == parser.DeclError) && d.Name == recvType {

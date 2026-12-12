@@ -20,11 +20,12 @@ const ServerVersion = "0.1.0"
 
 // Options configures the Ritchie language server.
 type Options struct {
-	RitchieBin  string
-	Debug       bool
-	InlayHints  bool
-	DebounceMS  int
-	LogWriter   io.Writer
+	RitchieBin string
+	Debug      bool
+	InlayHints bool
+	DebounceMS int
+	StubsDir   string
+	LogWriter  io.Writer
 }
 
 type Server struct {
@@ -32,6 +33,7 @@ type Server struct {
 	opts      Options
 	logger    *log.Logger
 	runner    *compiler.Runner
+	stubs     *analysis.StubIndex
 
 	mu           sync.RWMutex
 	ws           *analysis.Workspace
@@ -53,6 +55,7 @@ func New(r io.Reader, w io.Writer, opts Options) *Server {
 		opts:         opts,
 		logger:       log.New(opts.LogWriter, "[ritchie-ls] ", log.LstdFlags),
 		runner:       compiler.NewRunner(opts.RitchieBin, opts.Debug),
+		stubs:        analysis.LoadStubs(opts.StubsDir),
 		ws:           analysis.NewWorkspace(""),
 		kernelByURI:  make(map[string]*compiler.KernelInfo),
 		diagTimers:   make(map[string]*time.Timer),
@@ -120,6 +123,8 @@ func (s *Server) handleMessage(ctx context.Context, msg *lsp.RPCMessage) {
 		res, err = s.handleSignatureHelp(msg.Params)
 	case "textDocument/definition":
 		res, err = s.handleDefinition(msg.Params)
+	case "textDocument/typeDefinition":
+		res, err = s.handleTypeDefinition(msg.Params)
 	case "textDocument/references":
 		res, err = s.handleReferences(msg.Params)
 	case "textDocument/documentSymbol":
@@ -215,6 +220,7 @@ func (s *Server) handleInitialize(raw json.RawMessage) (*lsp.InitializeResult, e
 				RetriggerCharacters: []string{","},
 			},
 			DefinitionProvider:         true,
+			TypeDefinitionProvider:     true,
 			ReferencesProvider:         true,
 			DocumentSymbolProvider:     true,
 			WorkspaceSymbolProvider:    true,
@@ -323,6 +329,13 @@ func (s *Server) scheduleDiagnostics(ctx context.Context, uri string) {
 }
 
 func (s *Server) runDiagnosticsNow(ctx context.Context, uri string) {
+	if s.stubs != nil && s.stubs.IsStubURI(uri) {
+		_ = s.transport.SendNotification("textDocument/publishDiagnostics", lsp.PublishDiagnosticsParams{
+			URI:         uri,
+			Diagnostics: []lsp.Diagnostic{},
+		})
+		return
+	}
 	s.mu.RLock()
 	doc, ok := s.ws.Docs[uri]
 	if !ok {

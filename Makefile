@@ -14,7 +14,7 @@ endif
 
 GRAMMAR_LIB := libtree-sitter-ritchie.$(LIBEXT)
 
-.PHONY: all build test test-grammar test-ls install install-ls install-grammar clean
+.PHONY: all build test test-grammar test-ls gen-builtins install install-ls install-grammar clean
 
 all: build
 
@@ -35,15 +35,23 @@ test-grammar:
 test-ls:
 	go -C ritchie-ls test -v ./...
 
+# Regenerate builtins_gen.go and read-only stub .ri files from a Ritchie compiler checkout:
+#   make gen-builtins COMPILER_SRC=/path/to/ritchie
+gen-builtins:
+	@test -n "$(COMPILER_SRC)" || (echo "Usage: make gen-builtins COMPILER_SRC=/path/to/ritchie" >&2; exit 1)
+	go -C ritchie-ls run ./cmd/gen-builtins -src $(COMPILER_SRC)/src/internal/builtin/builtin.go -out internal/analysis
+
 install: install-ls install-grammar
 
 install-ls: build-ls
 	mkdir -p $(BINDIR)
-	cp ritchie-ls/bin/ritchie-ls $(BINDIR)/ritchie-ls
+	cp ritchie-ls/bin/ritchie-ls $(BINDIR)/ritchie-ls.tmp
+	mv -f $(BINDIR)/ritchie-ls.tmp $(BINDIR)/ritchie-ls
 
 install-grammar: build-grammar
 	mkdir -p $(EMACS_TS_DIR)
-	cp tree-sitter-ritchie/$(GRAMMAR_LIB) $(EMACS_TS_DIR)/$(GRAMMAR_LIB)
+	cp tree-sitter-ritchie/$(GRAMMAR_LIB) $(EMACS_TS_DIR)/$(GRAMMAR_LIB).tmp
+	mv -f $(EMACS_TS_DIR)/$(GRAMMAR_LIB).tmp $(EMACS_TS_DIR)/$(GRAMMAR_LIB)
 	@echo "Installed $(EMACS_TS_DIR)/$(GRAMMAR_LIB)"
 
 clean:

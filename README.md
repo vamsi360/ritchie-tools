@@ -18,7 +18,8 @@ Tree-sitter grammar, LSP 3.17 language server, and Emacs 30+ major mode (with bo
 
 - **Live Compiler Diagnostics (~6 ms)** via `ritchie kernel print --diagnostics=jsonl` over a temporary buffer overlay (works on unsaved buffers and multi-module `*.ritchie.toml` projects).
 - **Ritchie Concurrency Inlay Hints & Hover Badges**: parses lowered Kernel IR to annotate async `⚡ send` dispatches and `⏳ wait(...)` synchronization points inline, and shows `future<T>` details on hover.
-- **IDE Navigation & Refactoring**: Hover, Go-to-Definition, Find References, Document & Workspace Symbols (`imenu`), Signature Help, and Rename (enforcing Ritchie identifier rules: lowercase locals, `ALL_CAPS` constants, `@Service`, `Error!`).
+- **IDE Navigation & Refactoring**: Hover, Go-to-Definition (`M-.`), Go-to-Type-Definition, Find References, Document & Workspace Symbols (`imenu`), Signature Help, and Rename (enforcing Ritchie identifier rules: lowercase locals, `ALL_CAPS` constants, `@Service`, `Error!`).
+- **Compiler-Synced Built-in Definitions (`M-.` on `print`, `Decimal`, `r::Clock.sleep`, etc.)**: embeds read-only generated stub files (`builtin.ri`, `r.ri`) extracted directly from the Ritchie compiler's `src/internal/builtin/builtin.go` table and materialized into `~/.cache/ritchie-ls/stubs/`.
 - **Context-Aware Completions** on `.`, `:`, `@`, `!` (service methods, `r::Clock` / `r::Random`, cross-module published members only, dictionary `.get()`, error types, built-in free functions).
 - **Quick Fixes (`codeAction`)**: `name.unexpected-class`, `contract.undeclared-error`, and value-semantics lint (`sort(xs)` → `xs = sort(xs)`).
 - **Semantic Tokens & Canonical Formatting**.
@@ -128,6 +129,7 @@ Or install directly from GitHub with Emacs 30's built-in `:vc`:
 ## Development & Testing
 
 ```sh
-make build          # build ritchie-ls and libtree-sitter-ritchie
-make test           # run tree-sitter corpus tests + Go LSP end-to-end tests
+make build                                        # build ritchie-ls and libtree-sitter-ritchie
+make test                                         # run tree-sitter corpus tests + Go LSP end-to-end tests
+make gen-builtins COMPILER_SRC=/path/to/ritchie   # regenerate builtins & stub .ri files from compiler source
 ```

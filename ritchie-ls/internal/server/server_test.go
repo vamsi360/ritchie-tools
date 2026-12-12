@@ -32,6 +32,7 @@ func startTestServer(t *testing.T) *testClient {
 		RitchieBin: "ritchie",
 		InlayHints: true,
 		DebounceMS: 20,
+		StubsDir:   t.TempDir(),
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -427,5 +428,71 @@ func TestCatalogEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(renameRaw, &edit)
 	if len(edit.Changes[uri]) != 3 {
 		t.Fatalf("expected 3 rename edits for tea -> greenTea, got %d", len(edit.Changes[uri]))
+	}
+
+	// 13. Go-to-Definition on built-ins in catalog.ri (`print`, `Decimal`, `has`, `r::Clock`, `r::Clock.sleep`)
+	checkBuiltinDef := func(name string, pos lsp.Position, wantFileSuffix string) lsp.Location {
+		t.Helper()
+		raw := tc.request("textDocument/definition", lsp.TextDocumentPositionParams{
+			TextDocument: lsp.TextDocumentIdentifier{URI: uri},
+			Position:     pos,
+		})
+		var loc lsp.Location
+		if err := json.Unmarshal(raw, &loc); err != nil {
+			t.Fatalf("unmarshal def for %s: %v", name, err)
+		}
+		if !strings.HasSuffix(loc.URI, wantFileSuffix) {
+			t.Fatalf("expected %s definition in *%s, got %+v", name, wantFileSuffix, loc)
+		}
+		// Verify materialized stub file exists on disk and is readable
+		p := lsp.URIToPath(loc.URI)
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("stub file %s not readable: %v", p, err)
+		}
+		li := lsp.NewLineIndex(string(data))
+		lineText := li.LineText(loc.Range.Start.Line)
+		if !strings.Contains(lineText, name) {
+			t.Fatalf("expected stub line for %s to contain %q, got %q", name, name, lineText)
+		}
+		return loc
+	}
+
+	// Line 11: `  Decimal tea, scone, cake` -> `Decimal` at col 4
+	decimalLoc := checkBuiltinDef("Decimal", lsp.Position{Line: 11, Character: 4}, "/builtin.ri")
+	// Line 17: `    print(f"total {tea + scone + cake}")` -> `print` at col 6
+	checkBuiltinDef("print", lsp.Position{Line: 17, Character: 6}, "/builtin.ri")
+	// Line 6: `  if has(prices, item) { return prices[item] }` -> `has` at col 6
+	checkBuiltinDef("has", lsp.Position{Line: 6, Character: 6}, "/builtin.ri")
+	// Line 4: `  r::Clock.sleep(50ms)` -> `Clock` at col 7, `sleep` at col 13
+	checkBuiltinDef("Clock", lsp.Position{Line: 4, Character: 7}, "/r.ri")
+	checkBuiltinDef("sleep", lsp.Position{Line: 4, Character: 13}, "/r.ri")
+
+	// 14. Go-to-Type-Definition on `tea` (line 17, col 20) -> jumps to `Decimal` in builtin.ri!
+	typeDefRaw := tc.request("textDocument/typeDefinition", lsp.TextDocumentPositionParams{
+		TextDocument: lsp.TextDocumentIdentifier{URI: uri},
+		Position:     lsp.Position{Line: 17, Character: 20},
+	})
+	var typeDefLoc lsp.Location
+	if err := json.Unmarshal(typeDefRaw, &typeDefLoc); err != nil {
+		t.Fatalf("unmarshal typeDefinition: %v", err)
+	}
+	if typeDefLoc.URI != decimalLoc.URI || typeDefLoc.Range.Start.Line != decimalLoc.Range.Start.Line {
+		t.Fatalf("expected typeDefinition(tea) == Decimal stub %+v, got %+v", decimalLoc, typeDefLoc)
+	}
+
+	// 15. Opening builtin.ri stub produces 0 diagnostics (compiler skipped for stub files)
+	stubBytes, _ := os.ReadFile(lsp.URIToPath(decimalLoc.URI))
+	tc.notify("textDocument/didOpen", lsp.DidOpenTextDocumentParams{
+		TextDocument: lsp.TextDocumentItem{
+			URI:        decimalLoc.URI,
+			LanguageID: "ritchie",
+			Version:    1,
+			Text:       string(stubBytes),
+		},
+	})
+	stubDiags := tc.waitDiagnostics()
+	if len(stubDiags.Diagnostics) != 0 {
+		t.Fatalf("expected 0 diagnostics when opening stub builtin.ri, got: %+v", stubDiags.Diagnostics)
 	}
 }

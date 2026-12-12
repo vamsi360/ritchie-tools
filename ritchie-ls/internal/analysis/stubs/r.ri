@@ -1,0 +1,40 @@
+// Ritchie Standard Library Module `r::` (read-only generated stub)
+// Source: origin/main (src/internal/builtin/builtin.go)
+// Regenerate with: make gen-builtins COMPILER_SRC=/path/to/ritchie
+
+// Standard library clock for reading time and sleeping. Capabilities: opaque value type.
+Clock {}
+
+// Returns the current `DateTime`.
+Clock.time() -> DateTime {}
+
+// Returns a `r::Clock` configured with the given UTC offset. May raise: `OutOfRange!`.
+Clock.withOffset(Duration offset) -> r::Clock {}
+
+// Suspends the caller for duration `d`. Effect: synchronizes pending futures before running.
+Clock.sleep(Duration d) {}
+
+// Returns the UTC offset of the clock.
+Clock.offset() -> Duration {}
+
+// Standard library pseudo-random number generator (value semantics: copy on pass/assign). Capabilities: opaque value type.
+Random {}
+
+// Creates a new unseeded random number generator.
+Random.new() -> r::Random {}
+
+// Creates a deterministic random generator seeded by 32 bytes.
+Random.seed(Byte[32] arg1) -> r::Random {}
+
+// Draws a random 64-bit `BitSet`. Mutates receiver state (`self`).
+Random.bits() -> BitSet {}
+
+// Draws a uniform random `Float` in `[0, 1)`. Mutates receiver state (`self`).
+Random.ratio() -> Float {}
+
+// Draws a uniform random `Int` in `[from, to)`. Mutates receiver state (`self`).
+Random.range(Int from, Int to) -> Int {}
+
+// Formats and reports an unrecovered `Error!` to stderr.
+report(Error! err) {}
+
