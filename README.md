@@ -1,5 +1,8 @@
 # Ritchie Editor Tooling (`tree-sitter-ritchie`, `ritchie-ls`, `ritchie-ts-mode`)
 
+<img width="919" height="543" alt="image" src="https://github.com/user-attachments/assets/0ca20332-b98e-4bb8-b936-798c106917c1" />
+
+
 Tree-sitter grammar, LSP 3.17 language server, and Emacs 30+ major mode (with both **Eglot** and **`lsp-mode`** support) for the [Ritchie](https://ritchie.dev) programming language.
 
 ## Repository Layout
