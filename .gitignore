@@ -1,0 +1,17 @@
+# Binaries and build artifacts
+*.run
+*.so
+*.dylib
+*.dll
+ritchie-ls/bin/
+tree-sitter-ritchie/node_modules/
+tree-sitter-ritchie/build/
+
+# Emacs artifacts
+*.elc
+*~
+\#*\#
+.#*
+
+# OS / editor
+.DS_Store

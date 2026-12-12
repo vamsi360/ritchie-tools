@@ -1,0 +1,21 @@
+
+Missing! { String item }
+@Catalog {}                           // a stateless service
+@Catalog.price(String item) -> Decimal | Missing! {
+  r::Clock.sleep(50ms)                      // a slow lookup
+  [String: Decimal] prices = ["tea": 3.50, "cake": 4.25]
+  if has(prices, item) { return prices[item] }
+  return Missing! { item: item }
+}
+
+main() {
+  Decimal tea, scone, cake
+  DateTime start = r::Clock.time()
+  {
+    tea = @Catalog.price("tea")              // sent at 0 ms
+    scone = @Catalog.price("scone")          // sent at 0 ms
+    cake = @Catalog.price("cake")            // sent at 0 ms
+    print(f"total {tea + scone + cake}")     // 50 ms in all
+  } handle Missing! => 0.00
+  print(f"elapsed time: {r::Clock.time() - start}")
+}

@@ -1,0 +1,30 @@
+{
+  "grammars": [
+    {
+      "name": "ritchie",
+      "camelcase": "Ritchie",
+      "scope": "source.ritchie",
+      "path": ".",
+      "file-types": ["ri"],
+      "highlights": "queries/highlights.scm",
+      "indents": "queries/indents.scm",
+      "locals": "queries/locals.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tree-sitter grammar for the Ritchie programming language",
+    "links": {
+      "repository": "https://github.com/vamsi360/ritchie-tools"
+    }
+  },
+  "bindings": {
+    "c": true,
+    "go": false,
+    "node": false,
+    "python": false,
+    "rust": false,
+    "swift": false
+  }
+}

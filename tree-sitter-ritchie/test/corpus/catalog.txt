@@ -1,0 +1,178 @@
+==================
+Catalog service and async futures block
+==================
+
+Missing! { String item }
+@Catalog {}
+@Catalog.price(String item) -> Decimal | Missing! {
+  r::Clock.sleep(50ms)
+  [String: Decimal] prices = ["tea": 3.50, "cake": 4.25]
+  if has(prices, item) { return prices[item] }
+  return Missing! { item: item }
+}
+
+main() {
+  Decimal tea, scone, cake
+  DateTime start = r::Clock.time()
+  {
+    tea = @Catalog.price("tea")
+    scone = @Catalog.price("scone")
+    cake = @Catalog.price("cake")
+    print(f"total {tea + scone + cake}")
+  } handle Missing! => 0.00
+  print(f"elapsed time: {r::Clock.time() - start}")
+}
+
+---
+
+(source_file
+  (error_declaration
+    name: (error_identifier)
+    body: (field_declaration_list
+      (field_declaration
+        type: (type_identifier)
+        name: (identifier))))
+  (service_declaration
+    name: (service_identifier))
+  (service_method_declaration
+    service: (service_identifier)
+    name: (identifier)
+    parameters: (parameter_list
+      (parameter
+        type: (type_identifier)
+        name: (identifier)))
+    return_type: (return_clause
+      type: (type_identifier)
+      error: (error_identifier))
+    body: (block
+      (expression_statement
+        (call_expression
+          function: (member_expression
+            object: (qualified_expression
+              module: (identifier)
+              name: (type_identifier))
+            property: (identifier))
+          arguments: (argument_list
+            (argument
+              (duration_literal)))))
+      (variable_declaration
+        (typed_binding
+          type: (map_type
+            key: (type_identifier)
+            value: (type_identifier))
+          name: (identifier))
+        value: (map_literal
+          (map_entry
+            key: (string_literal
+              (string_content))
+            value: (float_literal))
+          (map_entry
+            key: (string_literal
+              (string_content))
+            value: (float_literal))))
+      (if_statement
+        condition: (call_expression
+          function: (identifier)
+          arguments: (argument_list
+            (argument
+              (identifier))
+            (argument
+              (identifier))))
+        consequence: (block
+          (return_statement
+            (index_expression
+              object: (identifier)
+              index: (identifier)))))
+      (return_statement
+        (error_literal
+          type: (error_identifier)
+          (field_initializer
+            name: (identifier)
+            value: (identifier))))))
+  (function_declaration
+    name: (identifier)
+    parameters: (parameter_list)
+    body: (block
+      (variable_declaration
+        (typed_binding
+          type: (type_identifier)
+          name: (identifier))
+        name: (identifier)
+        name: (identifier))
+      (variable_declaration
+        (typed_binding
+          type: (type_identifier)
+          name: (identifier))
+        value: (call_expression
+          function: (member_expression
+            object: (qualified_expression
+              module: (identifier)
+              name: (type_identifier))
+            property: (identifier))
+          arguments: (argument_list)))
+      (block_statement
+        (block
+          (assignment_statement
+            left: (identifier)
+            right: (call_expression
+              function: (member_expression
+                object: (service_identifier)
+                property: (identifier))
+              arguments: (argument_list
+                (argument
+                  (string_literal
+                    (string_content))))))
+          (assignment_statement
+            left: (identifier)
+            right: (call_expression
+              function: (member_expression
+                object: (service_identifier)
+                property: (identifier))
+              arguments: (argument_list
+                (argument
+                  (string_literal
+                    (string_content))))))
+          (assignment_statement
+            left: (identifier)
+            right: (call_expression
+              function: (member_expression
+                object: (service_identifier)
+                property: (identifier))
+              arguments: (argument_list
+                (argument
+                  (string_literal
+                    (string_content))))))
+          (expression_statement
+            (call_expression
+              function: (identifier)
+              arguments: (argument_list
+                (argument
+                  (f_string_literal
+                    (f_string_content)
+                    (interpolation
+                      (binary_expression
+                        left: (binary_expression
+                          left: (identifier)
+                          right: (identifier))
+                        right: (identifier)))))))))
+        (handle_clause
+          (handle_arm
+            error: (error_identifier)
+            body: (float_literal))))
+      (expression_statement
+        (call_expression
+          function: (identifier)
+          arguments: (argument_list
+            (argument
+              (f_string_literal
+                (f_string_content)
+                (interpolation
+                  (binary_expression
+                    left: (call_expression
+                      function: (member_expression
+                        object: (qualified_expression
+                          module: (identifier)
+                          name: (type_identifier))
+                        property: (identifier))
+                      arguments: (argument_list))
+                    right: (identifier)))))))))))

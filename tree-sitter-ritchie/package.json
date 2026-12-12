@@ -1,0 +1,20 @@
+{
+  "name": "tree-sitter-ritchie",
+  "version": "0.1.0",
+  "description": "Tree-sitter grammar for the Ritchie programming language",
+  "main": "bindings/node",
+  "keywords": [
+    "incremental",
+    "parsing",
+    "tree-sitter",
+    "ritchie"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "generate": "tree-sitter generate",
+    "test": "tree-sitter test"
+  },
+  "devDependencies": {
+    "tree-sitter-cli": "^0.25.0"
+  }
+}
