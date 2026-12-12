@@ -19,13 +19,16 @@
                          (file-truename (file-name-as-directory tmp)))))
       (delete-directory tmp t))))
 
+(defvar ritchie-ts-mode-test--dir
+  (file-name-directory (or load-file-name buffer-file-name)))
+
 (ert-deftest ritchie-ts-mode-parses-catalog ()
   (skip-unless (treesit-ready-p 'ritchie t))
-  (let ((catalog (expand-file-name "../../catalog.ri"
-                                   (file-name-directory (or load-file-name buffer-file-name)))))
+  (let ((catalog (expand-file-name "../../catalog.ri" ritchie-ts-mode-test--dir)))
     (with-temp-buffer
       (insert-file-contents catalog)
       (ritchie-ts-mode)
+      (font-lock-ensure)
       (let ((root (treesit-buffer-root-node)))
         (should (equal (treesit-node-type root) "source_file"))
         (should-not (treesit-search-subtree root "ERROR" nil nil 10))))))
