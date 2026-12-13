@@ -35,12 +35,14 @@ type Server struct {
 	runner    *compiler.Runner
 	stubs     *analysis.StubIndex
 
-	mu           sync.RWMutex
-	ws           *analysis.Workspace
-	kernelByURI  map[string]*compiler.KernelInfo
-	diagTimers   map[string]*time.Timer
-	shutdownReq  bool
-	inlayHintsOn bool
+	mu                sync.RWMutex
+	ws                *analysis.Workspace
+	kernelByURI       map[string]*compiler.KernelInfo
+	diagTimers        map[string]*time.Timer
+	shutdownReq       bool
+	inlayHintsOn      bool
+	inlayRefresh      bool
+	nextServerReqID   int
 }
 
 func New(r io.Reader, w io.Writer, opts Options) *Server {
@@ -193,6 +195,22 @@ func (s *Server) handleInitialize(raw json.RawMessage) (*lsp.InitializeResult, e
 			if initOpts.RitchieBin != "" {
 				s.runner.Binary = initOpts.RitchieBin
 			}
+		}
+	}
+
+	// Check client capabilities for workspace/inlayHint/refresh support
+	if len(params.Capabilities) > 0 {
+		var caps struct {
+			Workspace struct {
+				InlayHint struct {
+					RefreshSupport bool `json:"refreshSupport"`
+				} `json:"inlayHint"`
+			} `json:"workspace"`
+		}
+		if json.Unmarshal(params.Capabilities, &caps) == nil && caps.Workspace.InlayHint.RefreshSupport {
+			s.mu.Lock()
+			s.inlayRefresh = true
+			s.mu.Unlock()
 		}
 	}
 
@@ -360,9 +378,18 @@ func (s *Server) runDiagnosticsNow(ctx context.Context, uri string) {
 		res.DiagnosticsByURI[uri] = append(diags, computeValueSemanticsLints(doc)...)
 	}
 
+	shouldRefresh := false
+	var reqID int
 	if res.Kernel != nil {
 		s.mu.Lock()
+		prev := s.kernelByURI[uri]
+		changed := prev == nil || prev.RawIR != res.Kernel.RawIR
 		s.kernelByURI[uri] = res.Kernel
+		if changed && s.inlayHintsOn && s.inlayRefresh {
+			shouldRefresh = true
+			s.nextServerReqID++
+			reqID = s.nextServerReqID
+		}
 		s.mu.Unlock()
 	}
 
@@ -377,6 +404,13 @@ func (s *Server) runDiagnosticsNow(ctx context.Context, uri string) {
 			URI:         diagURI,
 			Diagnostics: diags,
 		})
+	}
+
+	if shouldRefresh {
+		idRaw, _ := json.Marshal(fmt.Sprintf("ritchie-ls-refresh-%d", reqID))
+		go func() {
+			_ = s.transport.SendNotificationWithID(idRaw, "workspace/inlayHint/refresh", json.RawMessage("null"))
+		}()
 	}
 }
 

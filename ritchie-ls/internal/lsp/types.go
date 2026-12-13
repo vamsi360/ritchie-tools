@@ -51,11 +51,12 @@ type WorkspaceFolder struct {
 }
 
 type InitializeParams struct {
-	ProcessID        int               `json:"processId"`
-	RootURI          string            `json:"rootUri"`
-	RootPath         string            `json:"rootPath,omitempty"`
-	WorkspaceFolders []WorkspaceFolder `json:"workspaceFolders,omitempty"`
-	InitializationOptions json.RawMessage `json:"initializationOptions,omitempty"`
+	ProcessID             int               `json:"processId"`
+	RootURI               string            `json:"rootUri"`
+	RootPath              string            `json:"rootPath,omitempty"`
+	WorkspaceFolders      []WorkspaceFolder `json:"workspaceFolders,omitempty"`
+	Capabilities          json.RawMessage   `json:"capabilities,omitempty"`
+	InitializationOptions json.RawMessage   `json:"initializationOptions,omitempty"`
 }
 
 type InitializeResult struct {

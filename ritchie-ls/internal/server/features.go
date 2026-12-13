@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -175,7 +176,13 @@ func classifySemanticToken(doc *analysis.Document, toks []parser.Token, i int, k
 		if lv := analysis.ResolveLocal(doc, tok.Start, tok.Text); lv != nil {
 			mod := 0
 			if kernel != nil {
-				if _, isFut := kernel.Futures[tok.Text]; isFut {
+				futures := kernel.Futures
+				if enc := analysis.EnclosingDecl(doc, tok.Start); enc != nil {
+					if kf := kernel.FuncFor(enc.FullName, filepath.Base(doc.Path)); kf != nil {
+						futures = kf.Futures
+					}
+				}
+				if _, isFut := futures[tok.Text]; isFut {
 					mod |= modAsync
 				}
 			}
@@ -209,36 +216,68 @@ func (s *Server) handleInlayHints(raw json.RawMessage) ([]lsp.InlayHint, error) 
 		return []lsp.InlayHint{}, nil
 	}
 	kernel := s.kernelByURI[doc.URI]
-	if kernel == nil || (len(kernel.Futures) == 0 && len(kernel.SendTargets) == 0) {
+	if kernel == nil {
 		return []lsp.InlayHint{}, nil
 	}
 
 	var hints []lsp.InlayHint
-	seenSendLine := make(map[int]bool)
-	seenWaitLine := make(map[int]bool)
+	fileBase := filepath.Base(doc.Path)
 
-	// Walk tokens in requested range to annotate:
-	//  1. Async service call dispatch sites (`tea = @Catalog.price("tea")` -> `⚡ send`)
-	//  2. First materialization / await lines (`print(f"total {tea + scone + cake}")` -> `⏳ awaits: tea, scone, cake`)
-	toks := doc.AST.Tokens
-	for i, tok := range toks {
-		if tok.Line < p.Range.Start.Line || tok.Line > p.Range.End.Line {
+	// Walk each function/method in this document and align its lowered Kernel IR events
+	// (async `send` dispatches, `join` synchronization barriers, and FIFO `wait` points)
+	// in source order against the function's statements.
+	for _, decl := range doc.AST.Decls {
+		switch decl.Kind {
+		case parser.DeclFunction, parser.DeclServiceMethod, parser.DeclMethod:
+		default:
 			continue
 		}
-		// 1. Annotate `var = @Service.method(...)` where `var` is in kernel.SendTargets
-		if tok.Kind == parser.TokIdent && !seenSendLine[tok.Line] {
-			if target, isSend := kernel.SendTargets[tok.Text]; isSend {
-				next, nextIdx := analysis.NextNonTrivia(toks, i)
-				if next.Kind == parser.TokAssign {
-					rhs, _ := analysis.NextNonTrivia(toks, nextIdx)
-					if rhs.Kind == parser.TokServiceIdent || rhs.Kind == parser.TokIdent {
-						seenSendLine[tok.Line] = true
-						futType := kernel.Futures[tok.Text]
+		if decl.BodySpan.End <= decl.BodySpan.Start {
+			continue
+		}
+		kf := kernel.FuncFor(decl.FullName, fileBase)
+		if kf == nil || len(kf.Events) == 0 {
+			continue
+		}
+
+		stmts := splitSourceStmts(doc, decl.BodySpan)
+		cursor := 0
+		for _, ev := range kf.Events {
+			if ev.IsBlockEnd {
+				if ev.HasWait && len(ev.Awaited) > 0 {
+					endPos := doc.LineIndex.OffsetToPosition(decl.BodySpan.End)
+					if endPos.Line >= p.Range.Start.Line && endPos.Line <= p.Range.End.Line {
+						hints = append(hints, lsp.InlayHint{
+							Position:    endPos,
+							Label:       fmt.Sprintf("⏳ wait(%s)", strings.Join(ev.Awaited, ", ")),
+							Kind:        lsp.InlayHintKindType,
+							PaddingLeft: true,
+							Tooltip: &lsp.MarkupContent{
+								Kind:  "markdown",
+								Value: fmt.Sprintf("Ritchie compiler inserts a `join` at scope exit, waiting for remaining in-flight futures: `%s`.", strings.Join(ev.Awaited, "`, `")),
+							},
+						})
+					}
+				}
+				continue
+			}
+
+			idx := matchKernelEventToStmt(stmts, cursor, ev)
+			if idx < 0 {
+				continue
+			}
+			cursor = idx + 1
+			st := stmts[idx]
+
+			// 1. Annotate non-blocking async dispatch (`⚡ send `) right before the call expression
+			if ev.HasSend && !ev.WaitSend {
+				if callTok, found := findCallStartToken(st.Tokens, ev.SendTarget); found {
+					pos := doc.LineIndex.OffsetToPosition(callTok.Start)
+					if pos.Line >= p.Range.Start.Line && pos.Line <= p.Range.End.Line {
+						futType := ev.SendFutType
 						if futType == "" {
 							futType = "future"
 						}
-						// Place hint right before `rhs` (e.g. `tea = ⚡ send @Catalog.price(...)`)
-						pos := doc.LineIndex.OffsetToPosition(rhs.Start)
 						hints = append(hints, lsp.InlayHint{
 							Position:     pos,
 							Label:        "⚡ send ",
@@ -246,61 +285,33 @@ func (s *Server) handleInlayHints(raw json.RawMessage) ([]lsp.InlayHint, error) 
 							PaddingRight: true,
 							Tooltip: &lsp.MarkupContent{
 								Kind:  "markdown",
-								Value: fmt.Sprintf("Dispatched asynchronously by Ritchie compiler as `%s` (`send %s`). Does not block subsequent statements.", futType, target),
+								Value: fmt.Sprintf("Dispatched asynchronously by Ritchie compiler as `%s` (`send %s`). Does not block subsequent statements.", futType, ev.SendTarget),
 							},
 						})
 					}
 				}
 			}
-		}
-	}
 
-	// 2. Annotate lines that materialize awaited future variables
-	for line := p.Range.Start.Line; line <= p.Range.End.Line && line < doc.LineIndex.LineCount(); line++ {
-		if seenSendLine[line] || seenWaitLine[line] {
-			continue
-		}
-		var awaited []string
-		seenVar := make(map[string]bool)
-		for i, tok := range toks {
-			if tok.Line != line || tok.Kind != parser.TokIdent {
-				continue
-			}
-			if !kernel.WaitVars[tok.Text] || seenVar[tok.Text] {
-				continue
-			}
-			// Skip declaration lines (`Decimal tea, scone, cake`)
-			prev, _ := analysis.PrevNonTrivia(toks, i)
-			if prev.Kind == parser.TokTypeIdent || prev.Kind == parser.TokComma {
-				// Check if line starts with a type declaration
-				first := firstTokenOnLine(toks, line)
-				if first.Kind == parser.TokTypeIdent || first.Kind == parser.TokLBracket {
-					continue
+			// 2. Annotate synchronization point (`⏳ wait(...)`) for actually in-flight futures
+			if ev.HasWait && len(ev.Awaited) > 0 {
+				pos := doc.LineIndex.OffsetToPosition(st.WaitOffset)
+				if pos.Line >= p.Range.Start.Line && pos.Line <= p.Range.End.Line {
+					tooltip := fmt.Sprintf("Ritchie compiler inserts synchronization (`wait`) here for futures: `%s`.", strings.Join(ev.Awaited, "`, `"))
+					if ev.IsJoin {
+						tooltip = fmt.Sprintf("Ritchie compiler inserts a synchronization barrier (`join`) before this statement, waiting for in-flight futures: `%s`.", strings.Join(ev.Awaited, "`, `"))
+					}
+					hints = append(hints, lsp.InlayHint{
+						Position:    pos,
+						Label:       fmt.Sprintf("⏳ wait(%s)", strings.Join(ev.Awaited, ", ")),
+						Kind:        lsp.InlayHintKindType,
+						PaddingLeft: true,
+						Tooltip: &lsp.MarkupContent{
+							Kind:  "markdown",
+							Value: tooltip,
+						},
+					})
 				}
 			}
-			seenVar[tok.Text] = true
-			awaited = append(awaited, tok.Text)
-		}
-		if len(awaited) > 0 {
-			seenWaitLine[line] = true
-			lineStr := doc.LineIndex.LineText(line)
-			// Place before trailing comment or at end of code on line
-			codePart := lineStr
-			if cIdx := strings.Index(lineStr, "//"); cIdx >= 0 {
-				codePart = strings.TrimRight(lineStr[:cIdx], " \t")
-			}
-			lineStartOff := doc.LineIndex.PositionToOffset(lsp.Position{Line: line, Character: 0})
-			pos := doc.LineIndex.OffsetToPosition(lineStartOff + len(codePart))
-			hints = append(hints, lsp.InlayHint{
-				Position:    pos,
-				Label:       fmt.Sprintf("⏳ wait(%s)", strings.Join(awaited, ", ")),
-				Kind:        lsp.InlayHintKindType,
-				PaddingLeft: true,
-				Tooltip: &lsp.MarkupContent{
-					Kind:  "markdown",
-					Value: fmt.Sprintf("Ritchie compiler inserts synchronization (`wait`) here for futures: `%s`.", strings.Join(awaited, "`, `")),
-				},
-			})
 		}
 	}
 
@@ -310,13 +321,263 @@ func (s *Server) handleInlayHints(raw json.RawMessage) ([]lsp.InlayHint, error) 
 	return hints, nil
 }
 
-func firstTokenOnLine(toks []parser.Token, line int) parser.Token {
-	for _, t := range toks {
-		if t.Line == line && t.Kind != parser.TokNewline && t.Kind != parser.TokComment {
-			return t
+type sourceStmt struct {
+	Tokens     []parser.Token
+	NormTokens []string
+	WaitOffset int // byte offset where a `⏳ wait(...)` hint should be placed
+}
+
+// splitSourceStmts partitions a function/method body into ordered statements suitable for
+// forward alignment with lowered Kernel IR events.
+func splitSourceStmts(doc *analysis.Document, bodySpan parser.Span) []sourceStmt {
+	// Collect tokens strictly inside `{ ... }`, skipping comments and EOF.
+	var body []parser.Token
+	for _, t := range doc.AST.Tokens {
+		if t.Start <= bodySpan.Start {
+			continue
+		}
+		if t.End >= bodySpan.End {
+			break
+		}
+		if t.Kind == parser.TokComment || t.Kind == parser.TokEOF {
+			continue
+		}
+		body = append(body, t)
+	}
+
+	var stmts []sourceStmt
+	var cur []parser.Token
+	parenDepth, bracketDepth, structBraceDepth := 0, 0, 0
+
+	flush := func(trailingBraceEnd int) {
+		if len(cur) == 0 {
+			return
+		}
+		norm := normalizeSourceStmt(cur)
+		waitOff := cur[len(cur)-1].End
+		if trailingBraceEnd > 0 {
+			waitOff = trailingBraceEnd
+		}
+		stmts = append(stmts, sourceStmt{
+			Tokens:     cur,
+			NormTokens: norm,
+			WaitOffset: waitOff,
+		})
+		cur = nil
+	}
+
+	for i := 0; i < len(body); i++ {
+		t := body[i]
+		if parenDepth == 0 && bracketDepth == 0 && structBraceDepth == 0 {
+			if t.Kind == parser.TokNewline || t.Kind == parser.TokSemicolon {
+				flush(0)
+				continue
+			}
+			if t.Kind == parser.TokLBrace {
+				// Distinguish struct/error literal `{ field: val }` from block opener `{`
+				if len(cur) > 0 && (cur[len(cur)-1].Kind == parser.TokTypeIdent || cur[len(cur)-1].Kind == parser.TokErrorIdent) &&
+					!startsWithControlKeyword(cur) {
+					structBraceDepth++
+					cur = append(cur, t)
+					continue
+				}
+				// Block opener ends a control-flow header (`if ... {`, `for ... {`, `match ... {`, `handle {`)
+				trailingBrace := 0
+				if len(cur) > 0 && isEndOfLineToken(body, i) {
+					trailingBrace = t.End
+				}
+				flush(trailingBrace)
+				continue
+			}
+			if t.Kind == parser.TokRBrace {
+				flush(0)
+				continue
+			}
+		}
+
+		switch t.Kind {
+		case parser.TokLParen:
+			parenDepth++
+		case parser.TokRParen:
+			if parenDepth > 0 {
+				parenDepth--
+			}
+		case parser.TokLBracket:
+			bracketDepth++
+		case parser.TokRBracket:
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+		case parser.TokLBrace:
+			if structBraceDepth > 0 {
+				structBraceDepth++
+			}
+		case parser.TokRBrace:
+			if structBraceDepth > 0 {
+				structBraceDepth--
+			}
+		}
+		if t.Kind != parser.TokNewline {
+			cur = append(cur, t)
 		}
 	}
-	return parser.Token{Kind: parser.TokEOF}
+	flush(0)
+	return stmts
+}
+
+func startsWithControlKeyword(toks []parser.Token) bool {
+	if len(toks) == 0 || toks[0].Kind != parser.TokKeyword {
+		return false
+	}
+	switch toks[0].Text {
+	case "if", "else", "for", "match", "case", "any":
+		return true
+	}
+	return false
+}
+
+func isEndOfLineToken(body []parser.Token, idx int) bool {
+	if idx+1 >= len(body) {
+		return true
+	}
+	return body[idx+1].Kind == parser.TokNewline || body[idx+1].Line > body[idx].Line
+}
+
+// normalizeSourceStmt produces a canonical token text slice matching compiler.KernelEvent.NormTokens.
+func normalizeSourceStmt(toks []parser.Token) []string {
+	// Strip leading `else`, `if`, `case` (and optional loop label `name:`)
+	start := 0
+	if len(toks) >= 2 && toks[0].Kind == parser.TokIdent && toks[1].Kind == parser.TokColon {
+		start = 2
+	}
+	for start < len(toks) && toks[start].Kind == parser.TokKeyword &&
+		(toks[start].Text == "else" || toks[start].Text == "if" || toks[start].Text == "case") {
+		start++
+	}
+
+	var out []string
+	parenDepth, bracketDepth := 0, 0
+	for i := start; i < len(toks); i++ {
+		t := toks[i]
+		if parenDepth == 0 && bracketDepth == 0 {
+			// Stop before trailing inline `handle ...` or arm arrow `=>`
+			if t.Kind == parser.TokKeyword && t.Text == "handle" {
+				break
+			}
+			if t.Kind == parser.TokFatArrow {
+				break
+			}
+		}
+		switch t.Kind {
+		case parser.TokLParen:
+			parenDepth++
+		case parser.TokRParen:
+			if parenDepth > 0 {
+				parenDepth--
+			}
+		case parser.TokLBracket:
+			bracketDepth++
+		case parser.TokRBracket:
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+		}
+		out = append(out, t.Text)
+	}
+	return out
+}
+
+func matchKernelEventToStmt(stmts []sourceStmt, cursor int, ev compiler.KernelEvent) int {
+	// Tier 1: Exact normalized token sequence match
+	if len(ev.NormTokens) > 0 {
+		for i := cursor; i < len(stmts); i++ {
+			if slicesEqual(stmts[i].NormTokens, ev.NormTokens) {
+				return i
+			}
+		}
+	}
+	// Tier 2: Call expression token subslice match (e.g. `total += reading(id)` vs `Int t = wait send reading(id)`,
+	// or `Int a = @Svc.get(2) handle ...` vs `match wait send @Svc.get(2)`)
+	if len(ev.CallTokens) > 0 {
+		for i := cursor; i < len(stmts); i++ {
+			if containsSubslice(stmts[i].NormTokens, ev.CallTokens) {
+				return i
+			}
+		}
+	}
+	// Tier 3: Subslice containment on NormTokens
+	if len(ev.NormTokens) > 0 {
+		for i := cursor; i < len(stmts); i++ {
+			if len(stmts[i].NormTokens) > 0 &&
+				(containsSubslice(stmts[i].NormTokens, ev.NormTokens) || containsSubslice(ev.NormTokens, stmts[i].NormTokens)) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// findCallStartToken locates the first token of `sendTarget` (e.g. `@Catalog` for `@Catalog.price`,
+// `stock` for `stock::@Depot.level`, or `reading` for `reading`) inside `toks`.
+func findCallStartToken(toks []parser.Token, sendTarget string) (parser.Token, bool) {
+	if sendTarget == "" {
+		return parser.Token{}, false
+	}
+	// Tokenize sendTarget so we match `@Catalog` `.` `price` or `stock` `::` `@Depot` `.` `level` cleanly
+	targetToks := parser.Lex(sendTarget)
+	var want []string
+	for _, t := range targetToks {
+		if t.Kind != parser.TokEOF && t.Kind != parser.TokNewline {
+			want = append(want, t.Text)
+		}
+	}
+	if len(want) == 0 {
+		return parser.Token{}, false
+	}
+	for i := 0; i+len(want) <= len(toks); i++ {
+		match := true
+		for j := 0; j < len(want); j++ {
+			if toks[i+j].Text != want[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return toks[i], true
+		}
+	}
+	return parser.Token{}, false
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func containsSubslice(haystack, needle []string) bool {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return false
+	}
+	for i := 0; i+len(needle) <= len(haystack); i++ {
+		ok := true
+		for j := 0; j < len(needle); j++ {
+			if haystack[i+j] != needle[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
 }
 
 // ------------------------------------------------------------------

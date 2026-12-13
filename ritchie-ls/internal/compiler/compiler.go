@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -37,11 +36,13 @@ type RawPos struct {
 
 // KernelInfo captures concurrency lowering details extracted from `ritchie kernel print`.
 type KernelInfo struct {
-	RawIR     string
-	Futures   map[string]string // var name -> "future<T>"
-	SendTargets map[string]string // target var name -> "@Service.method" (or expr)
-	WaitVars  map[string]bool   // var names explicitly awaited via `wait x`
-	HasJoin   bool
+	RawIR       string
+	Futures     map[string]string      // aggregated var name -> "future<T>"
+	SendTargets map[string]string      // aggregated target var name -> "@Service.method" (or expr)
+	WaitVars    map[string]bool        // aggregated var names explicitly awaited via `wait x`
+	HasJoin     bool
+	Funcs       []*KernelFunc          // per-function concurrency metadata & ordered events
+	FuncsByName map[string]*KernelFunc // lookup by FullName (e.g. "main", "reading")
 }
 
 // CheckResult holds the output of one compiler check pass.
@@ -251,45 +252,4 @@ func convertDiagnostic(raw RawDiagnostic, doc *analysis.Document) lsp.Diagnostic
 		Source:   "ritchie",
 		Message:  raw.Message,
 	}
-}
-
-var (
-	reFutureDecl = regexp.MustCompile(`^\s*(future<[^>]+>)\s+([a-z_][A-Za-z0-9_,\s]*)$`)
-	reSendAssign = regexp.MustCompile(`^\s*([a-z_][A-Za-z0-9_]*)\s*=\s*send\s+([^\s{]+)`)
-	reWaitVar    = regexp.MustCompile(`\bwait\s+([a-z_][A-Za-z0-9_]*)`)
-)
-
-// ParseKernelIR extracts lowered futures, async send sites, wait variables, and joins
-// from `ritchie kernel print` output.
-func ParseKernelIR(ir string) *KernelInfo {
-	info := &KernelInfo{
-		RawIR:       ir,
-		Futures:     make(map[string]string),
-		SendTargets: make(map[string]string),
-		WaitVars:    make(map[string]bool),
-	}
-	for _, line := range strings.Split(ir, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "join" {
-			info.HasJoin = true
-		}
-		if m := reFutureDecl.FindStringSubmatch(line); len(m) == 3 {
-			futType := m[1]
-			for _, v := range strings.Split(m[2], ",") {
-				name := strings.TrimSpace(v)
-				if name != "" {
-					info.Futures[name] = futType
-				}
-			}
-		}
-		if m := reSendAssign.FindStringSubmatch(line); len(m) == 3 {
-			info.SendTargets[m[1]] = m[2]
-		}
-		for _, m := range reWaitVar.FindAllStringSubmatch(line, -1) {
-			if len(m) == 2 {
-				info.WaitVars[m[1]] = true
-			}
-		}
-	}
-	return info
 }

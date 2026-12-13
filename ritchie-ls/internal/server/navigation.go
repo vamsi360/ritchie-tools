@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/vamsi360/ritchie-tools/ritchie-ls/internal/analysis"
@@ -66,13 +67,23 @@ func (s *Server) handleHover(raw json.RawMessage) (*lsp.Hover, error) {
 			var sb strings.Builder
 			fmt.Fprintf(&sb, "```ritchie\n%s %s\n```\n*(%s)*", lv.Type, lv.Name, kindLabel)
 			if kernel != nil {
-				if futType, ok := kernel.Futures[lv.Name]; ok {
+				futures := kernel.Futures
+				sendTargets := kernel.SendTargets
+				waitVars := kernel.WaitVars
+				if enc := analysis.EnclosingDecl(doc, offset); enc != nil {
+					if kf := kernel.FuncFor(enc.FullName, filepath.Base(doc.Path)); kf != nil {
+						futures = kf.Futures
+						sendTargets = kf.SendTargets
+						waitVars = kf.WaitVars
+					}
+				}
+				if futType, ok := futures[lv.Name]; ok {
 					fmt.Fprintf(&sb, "\n\n⚡ **Async Future**: lowered to `%s`", futType)
-					if target, ok := kernel.SendTargets[lv.Name]; ok {
+					if target, ok := sendTargets[lv.Name]; ok {
 						fmt.Fprintf(&sb, " via `send %s`", target)
 					}
-					if kernel.WaitVars[lv.Name] {
-						sb.WriteString(" (awaited at first use)")
+					if waitVars[lv.Name] {
+						sb.WriteString(" (awaited at first use or barrier)")
 					}
 				}
 			}
